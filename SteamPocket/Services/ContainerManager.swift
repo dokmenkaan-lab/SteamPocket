@@ -1,0 +1,300 @@
+import Foundation
+
+@MainActor
+final class ContainerManager: ObservableObject {
+    @Published private(set) var containers: [WineContainer] = []
+    @Published private(set) var runtimeStatus: RuntimePackStatus
+    @Published var lastStatusMessage: String?
+
+    private let fileManager = FileManager.default
+    let documentsURL: URL
+    let containersRootURL: URL
+    let runtimesRootURL: URL
+    let gamesRootURL: URL
+    let stikJITRootURL: URL
+    private let metadataURL: URL
+
+    init() {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        self.documentsURL = docs
+        self.containersRootURL = docs.appendingPathComponent("Containers", isDirectory: true)
+        self.runtimesRootURL = docs.appendingPathComponent("Runtimes", isDirectory: true)
+        self.gamesRootURL = docs.appendingPathComponent("Games", isDirectory: true)
+        self.stikJITRootURL = docs.appendingPathComponent("StikJIT", isDirectory: true)
+        self.metadataURL = docs.appendingPathComponent("containers.json")
+        self.runtimeStatus = RuntimePackStatus(
+            runtimesDirectory: docs.appendingPathComponent("Runtimes", isDirectory: true),
+            hasWineRuntime: false,
+            hasBox64Runtime: false,
+            hasMoltenVK: false,
+            hasRootFS: false,
+            hasPairingFile: false,
+            totalBytes: 0
+        )
+
+        ensureDirectoriesExist()
+        loadContainers()
+        refreshRuntimeStatus()
+    }
+
+    func ensureDirectoriesExist() {
+        for dir in [containersRootURL, runtimesRootURL, gamesRootURL, stikJITRootURL] {
+            try? fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        // Write a helpful README inside Documents so users opening the Files app know where to drop files
+        let guideURL = documentsURL.appendingPathComponent("KURULUM_NOTU.txt")
+        if !fileManager.fileExists(atPath: guideURL.path) {
+            let guide = """
+            SteamPocket Dosya Yapısı (iOS Dosyalar Uygulaması)
+            ==================================================
+            - Games/       : Windows Steam oyun klasörlerinizi veya .exe dosyalarınızı buraya koyabilirsiniz.
+            - Runtimes/    : Yerel deneysel paketler (wine/, box64/, moltenvk/, rootfs.tar.gz) için klasör.
+            - Containers/  : SteamPocket tarafından oluşturulan Wine prefix'leri, box64.conf ve başlatma betikleri.
+            - StikJIT/     : İsteğe bağlı pairingFile.plist dosyasını buraya koyabilirsiniz.
+            """
+            try? guide.write(to: guideURL, atomically: true, encoding: .utf8)
+        }
+    }
+
+    func loadContainers() {
+        if let data = try? Data(contentsOf: metadataURL),
+           let decoded = try? JSONDecoder().decode([WineContainer].self, from: data),
+           !decoded.isEmpty {
+            containers = decoded
+        } else {
+            containers = [
+                WineContainer.defaultWineContainer(),
+                WineContainer.defaultUTMContainer()
+            ]
+            saveContainers()
+        }
+
+        for container in containers {
+            materializeContainerFiles(container)
+        }
+    }
+
+    func saveContainers() {
+        if let data = try? JSONEncoder().encode(containers) {
+            try? data.write(to: metadataURL, options: .atomic)
+        }
+    }
+
+    func addOrUpdate(_ container: WineContainer) {
+        if let idx = containers.firstIndex(where: { $0.id == container.id }) {
+            containers[idx] = container
+        } else {
+            containers.append(container)
+        }
+        saveContainers()
+        materializeContainerFiles(container)
+        lastStatusMessage = "'\(container.name)' konteyneri kaydedildi ve yapılandırma dosyaları güncellendi."
+    }
+
+    func delete(_ container: WineContainer) {
+        containers.removeAll { $0.id == container.id }
+        let dir = directoryURL(for: container)
+        try? fileManager.removeItem(at: dir)
+        if containers.isEmpty {
+            containers.append(WineContainer.defaultWineContainer())
+        }
+        saveContainers()
+    }
+
+    func directoryURL(for container: WineContainer) -> URL {
+        containersRootURL.appendingPathComponent(container.id.uuidString, isDirectory: true)
+    }
+
+    /// Writes real Wine prefix folder hierarchy, box64.conf, env.sh, launch.sh, and UTM guest bootstrap config.
+    func materializeContainerFiles(_ container: WineContainer, forGame game: SteamGame? = nil) {
+        let dir = directoryURL(for: container)
+        let driveC = dir.appendingPathComponent("drive_c", isDirectory: true)
+        let programFiles = driveC.appendingPathComponent("Program Files (x86)/Steam/steamapps/common", isDirectory: true)
+        try? fileManager.createDirectory(at: programFiles, withIntermediateDirectories: true)
+
+        // 1. box64.conf
+        let box64Conf = """
+        # Generated by SteamPocket for \(container.name)
+        BOX64_DYNAREC=1
+        BOX64_DYNAREC_BIGBLOCK=\(container.box64DynarecBigBlock)
+        BOX64_DYNAREC_STRONGMEM=1
+        BOX64_DYNAREC_FASTNAN=1
+        BOX64_DYNAREC_FASTROUND=1
+        BOX64_LOG=1
+        """
+        try? box64Conf.write(to: dir.appendingPathComponent("box64.conf"), atomically: true, encoding: .utf8)
+
+        // 2. env.sh
+        var envLines: [String] = [
+            "#!/bin/sh",
+            "# SteamPocket Container Environment — \(container.name)",
+            "export WINEPREFIX=\"\(dir.path)\"",
+            "export WINEARCH=\"win64\"",
+            "export SP_RESOLUTION=\"\(container.resolution.rawValue)\"",
+            "export SP_MEMORY_CAP_MB=\"\(container.memoryCapMB)\"",
+            "export WINEESYNC=\"\(container.enableESync ? "1" : "0")\"",
+            "export DXVK_HUD=\"\(container.enableDXVKHud ? "fps,memory,gpuload" : "0")\"",
+            "export SP_GRAPHICS_DRIVER=\"\(container.graphicsDriver.rawValue)\""
+        ]
+        if let game {
+            envLines.append("export SteamAppId=\"\(game.appID)\"")
+            envLines.append("export SteamGameId=\"\(game.appID)\"")
+            if let exePath = game.localExecutablePath {
+                envLines.append("export SP_TARGET_EXE=\"\(exePath)\"")
+            }
+        }
+        for (key, value) in container.customEnvironment.sorted(by: { $0.key < $1.key }) {
+            envLines.append("export \(key)=\"\(value)\"")
+        }
+        try? envLines.joined(separator: "\n").write(to: dir.appendingPathComponent("env.sh"), atomically: true, encoding: .utf8)
+
+        // 3. launch.sh
+        let exeArg = game?.localExecutablePath ?? "$WINEPREFIX/drive_c/Program Files (x86)/Steam/steam.exe"
+        let launchArgs = game?.launchArguments ?? ""
+        let launchScript = """
+        #!/bin/sh
+        set -e
+        . "\(dir.path)/env.sh"
+        echo "[SteamPocket] Container: \(container.name)"
+        echo "[SteamPocket] Backend: \(container.backend.rawValue)"
+        echo "[SteamPocket] Target: \(exeArg) \(launchArgs)"
+        if command -v box64 >/dev/null 2>&1 && command -v wine64 >/dev/null 2>&1; then
+            exec box64 wine64 "\(exeArg)" \(launchArgs)
+        elif command -v wine >/dev/null 2>&1; then
+            exec wine "\(exeArg)" \(launchArgs)
+        else
+            echo "[SteamPocket] Hata: wine/box64 ikilisi bulunamadı."
+            exit 127
+        fi
+        """
+        try? launchScript.write(to: dir.appendingPathComponent("launch.sh"), atomically: true, encoding: .utf8)
+
+        // 4. steam_appid.txt if game specified
+        if let game, game.appID > 0 {
+            try? "\(game.appID)\n".write(to: dir.appendingPathComponent("steam_appid.txt"), atomically: true, encoding: .utf8)
+        }
+    }
+
+    /// Generates an exportable UTM Linux x86_64/ARM64 guest bootstrap shell script tailored to this container.
+    func exportUTMBootstrapScript(for container: WineContainer, game: SteamGame?) -> URL {
+        let outURL = directoryURL(for: container).appendingPathComponent("steampocket-utm-bootstrap.sh")
+        let appIDLine = game.map { "STEAM_APP_ID=\($0.appID)" } ?? "STEAM_APP_ID=0"
+        let script = """
+        #!/usr/bin/env bash
+        # SteamPocket — UTM / Linux Guest Wine + Steam + noVNC Display Bridge Kurulum Betiği
+        # Konteyner: \(container.name)
+        set -euo pipefail
+
+        \(appIDLine)
+        RESOLUTION="\(container.resolution.rawValue)"
+        DISPLAY_PORT=6080
+        GAMEPAD_PORT=6081
+
+        echo "==> [SteamPocket] Gerekli paketler kuruluyor (xvfb, x11vnc, novnc, wine, python3)..."
+        if command -v apt-get >/dev/null 2>&1; then
+          sudo apt-get update
+          sudo apt-get install -y xvfb x11vnc novnc websockify wine64 python3 curl
+        fi
+
+        export DISPLAY=:1
+        export WINEPREFIX="$HOME/.steampocket-prefix"
+        export WINEESYNC=\(container.enableESync ? "1" : "0")
+        export WINEDEBUG=-all
+
+        echo "==> [SteamPocket] Sanal ekran başlatılıyor ($RESOLUTION)..."
+        pkill -f "Xvfb :1" || true
+        Xvfb :1 -screen 0 "${RESOLUTION}x24" &
+        sleep 1
+
+        pkill -f "x11vnc" || true
+        x11vnc -display :1 -nopw -forever -shared -rfbport 5901 &
+        sleep 1
+
+        pkill -f "websockify" || true
+        websockify --web=/usr/share/novnc/ ${DISPLAY_PORT} localhost:5901 &
+
+        echo "==> [SteamPocket] noVNC ekranı hazır: http://127.0.0.1:${DISPLAY_PORT}/vnc.html?autoconnect=1&resize=scale"
+        if [ "$STEAM_APP_ID" != "0" ]; then
+          echo "==> Steam AppID $STEAM_APP_ID başlatılıyor..."
+          wine64 "C:\\Program Files (x86)\\Steam\\steam.exe" -applaunch "$STEAM_APP_ID" || true
+        fi
+        wait
+        """
+        try? script.write(to: outURL, atomically: true, encoding: .utf8)
+        return outURL
+    }
+
+    func refreshRuntimeStatus() {
+        let items = (try? fileManager.contentsOfDirectory(at: runtimesRootURL, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+        let names = items.map { $0.lastPathComponent.lowercased() }
+
+        let hasWine = names.contains(where: { $0.contains("wine") || $0.contains("proton") })
+        let hasBox64 = names.contains(where: { $0.contains("box64") || $0.contains("box86") || $0.contains("fex") })
+        let hasMoltenVK = names.contains(where: { $0.contains("moltenvk") || $0.contains("dxvk") || $0.contains("vulkan") })
+        let hasRootFS = names.contains(where: { $0.contains("rootfs") || $0.hasSuffix(".img") || $0.hasSuffix(".qcow2") || $0.hasSuffix(".utm") })
+        let pairingURL = stikJITRootURL.appendingPathComponent("pairingFile.plist")
+        let hasPairing = fileManager.fileExists(atPath: pairingURL.path)
+
+        let totalBytes = directorySize(at: runtimesRootURL)
+        runtimeStatus = RuntimePackStatus(
+            runtimesDirectory: runtimesRootURL,
+            hasWineRuntime: hasWine,
+            hasBox64Runtime: hasBox64,
+            hasMoltenVK: hasMoltenVK,
+            hasRootFS: hasRootFS,
+            hasPairingFile: hasPairing,
+            totalBytes: totalBytes
+        )
+    }
+
+    func importPairingFile(from sourceURL: URL) throws {
+        let accessed = sourceURL.startAccessingSecurityScopedResource()
+        defer { if accessed { sourceURL.stopAccessingSecurityScopedResource() } }
+
+        let data = try Data(contentsOf: sourceURL)
+        let dest = stikJITRootURL.appendingPathComponent("pairingFile.plist")
+        try data.write(to: dest, options: .atomic)
+        refreshRuntimeStatus()
+        lastStatusMessage = "StikJIT pairingFile.plist güvenli biçimde Documents/StikJIT/ içine aktarıldı."
+    }
+
+    func importRuntimeItem(from sourceURL: URL) throws {
+        let accessed = sourceURL.startAccessingSecurityScopedResource()
+        defer { if accessed { sourceURL.stopAccessingSecurityScopedResource() } }
+
+        let dest = runtimesRootURL.appendingPathComponent(sourceURL.lastPathComponent)
+        if fileManager.fileExists(atPath: dest.path) {
+            try fileManager.removeItem(at: dest)
+        }
+        try fileManager.copyItem(at: sourceURL, to: dest)
+        refreshRuntimeStatus()
+        lastStatusMessage = "'\(sourceURL.lastPathComponent)' Documents/Runtimes/ klasörüne eklendi."
+    }
+
+    func importGameExecutable(from sourceURL: URL) throws -> URL {
+        let accessed = sourceURL.startAccessingSecurityScopedResource()
+        defer { if accessed { sourceURL.stopAccessingSecurityScopedResource() } }
+
+        let dest = gamesRootURL.appendingPathComponent(sourceURL.lastPathComponent)
+        if fileManager.fileExists(atPath: dest.path) {
+            try fileManager.removeItem(at: dest)
+        }
+        try fileManager.copyItem(at: sourceURL, to: dest)
+        lastStatusMessage = "'\(sourceURL.lastPathComponent)' Documents/Games/ klasörüne aktarıldı."
+        return dest
+    }
+
+    private func directorySize(at url: URL) -> Int64 {
+        guard let enumerator = fileManager.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey]) else {
+            return 0
+        }
+        var total: Int64 = 0
+        for case let fileURL as URL in enumerator {
+            if let values = try? fileURL.resourceValues(forKeys: [.fileSizeKey]),
+               let size = values.fileSize {
+                total += Int64(size)
+            }
+        }
+        return total
+    }
+}

@@ -1,0 +1,64 @@
+name: SteamPocket
+options:
+  bundleIdPrefix: com.dokmenkaan
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "16.0"
+  generateEmptyDirectories: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    SUPPORTS_MACCATALYST: NO
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    ENABLE_BITCODE: NO
+    SWIFT_STRICT_CONCURRENCY: minimal
+
+targets:
+  SteamPocket:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: SteamPocket
+        excludes:
+          - "**/*.entitlements"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.dokmenkaan.steampocket
+        PRODUCT_NAME: SteamPocket
+        INFOPLIST_FILE: SteamPocket/Info.plist
+        SWIFT_OBJC_BRIDGING_HEADER: SteamPocket/Bridge/SteamPocket-Bridging-Header.h
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+        OTHER_LDFLAGS:
+          - "-framework"
+          - "Security"
+          - "-framework"
+          - "Metal"
+          - "-framework"
+          - "GameController"
+          - "-framework"
+          - "WebKit"
+    dependencies:
+      - sdk: Security.framework
+      - sdk: Metal.framework
+      - sdk: GameController.framework
+      - sdk: WebKit.framework
+      - sdk: UniformTypeIdentifiers.framework
+
+schemes:
+  SteamPocket:
+    build:
+      targets:
+        SteamPocket: all
+    run:
+      config: Debug
+    archive:
+      config: Release

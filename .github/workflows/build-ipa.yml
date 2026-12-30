@@ -1,0 +1,118 @@
+name: Build SteamPocket iOS IPA
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    name: Build iOS ARM64 IPA (macOS Xcode)
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Inspect Xcode environment
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Generate Xcode project
+        run: |
+          xcodegen generate
+          ls -la SteamPocket.xcodeproj
+
+      - name: Build unsigned Release arm64 iOS app
+        run: |
+          xcodebuild \
+            -project SteamPocket.xcodeproj \
+            -scheme SteamPocket \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Verify Mach-O arm64 binary & package SteamPocket.ipa
+        run: |
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/SteamPocket.app"
+          test -d "$APP_PATH"
+          test -f "$APP_PATH/SteamPocket"
+          file "$APP_PATH/SteamPocket"
+          lipo -info "$APP_PATH/SteamPocket"
+
+          mkdir -p build/ipa/Payload
+          cp -R "$APP_PATH" build/ipa/Payload/
+          (cd build/ipa && zip -r -y ../SteamPocket.ipa Payload)
+          ls -lh build/SteamPocket.ipa
+
+      - name: Package TrollStore ad-hoc signed TIPA
+        run: |
+          mkdir -p build/tipa/Payload
+          cp -R build/DerivedData/Build/Products/Release-iphoneos/SteamPocket.app build/tipa/Payload/
+          codesign --force --sign - \
+            --entitlements SteamPocket/SteamPocket-TrollStore.entitlements \
+            --deep build/tipa/Payload/SteamPocket.app
+          codesign -d --entitlements :- build/tipa/Payload/SteamPocket.app || true
+          (cd build/tipa && zip -r -y ../SteamPocket-TrollStore.tipa Payload)
+          ls -lh build/SteamPocket-TrollStore.tipa
+
+      - name: Upload IPA & TIPA artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SteamPocket-iOS-Packages
+          path: |
+            build/SteamPocket.ipa
+            build/SteamPocket-TrollStore.tipa
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            TAG="v1.0.0"
+          fi
+
+          NOTES="## SteamPocket ${TAG} (iOS .ipa / .tipa)
+
+          - **SteamPocket.ipa**: SideStore, AltStore Classic, Sideloadly, ESign ve LiveContainer ile doğrudan kurulabilir imzasız ARM64 iOS paketi.
+          - **SteamPocket-TrollStore.tipa**: TrollStore kullanan cihazlar için \`get-task-allow\` ve \`increased-memory-limit\` yetkileriyle ad-hoc imzalanmış paket.
+
+          ### Öne Çıkan Özellikler
+          - Resmi **Steam OpenID 2.0** girişi (Steam Guard / QR destekli) + API anahtarsız Steam kütüphane senkronizasyonu
+          - Gerçek zamanlı iOS **JIT & Çekirdek Telemetrisi** (\`csops CS_DEBUGGED\`, \`get-task-allow\`, \`MAP_JIT\`, Jetsam RAM, Metal GPU)
+          - **StikDebug** (\`stikdebug://enable-jit\`, iOS 26 TXM \`universal.js\`), SideStore/AltJIT ve *Wait for Debugger* desteği
+          - **Wine / Box64 / UTM Konteyner Yöneticisi**, yerleşik **Windows PE32/PE64 .exe Analiz Aracı**, noVNC/UTM ekran köprüsü ve **Sanal + Fiziksel Oyun Kolu (MFi/Xbox/DualSense)**"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" build/SteamPocket.ipa build/SteamPocket-TrollStore.tipa --clobber
+            gh release edit "$TAG" --notes "$NOTES"
+          else
+            gh release create "$TAG" \
+              build/SteamPocket.ipa \
+              build/SteamPocket-TrollStore.tipa \
+              --title "SteamPocket ${TAG}" \
+              --notes "$NOTES"
+          fi
