@@ -18,7 +18,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Inspect Xcode environment
         run: |
@@ -103,7 +103,7 @@ jobs:
           ls -lh build/SteamPocket-TrollStore.tipa
 
       - name: Upload IPA & TIPA artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: SteamPocket-iOS-Packages
           path: |
