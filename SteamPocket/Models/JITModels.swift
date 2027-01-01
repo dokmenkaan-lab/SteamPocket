@@ -1,7 +1,8 @@
 import Foundation
 
 enum JITMethod: String, Codable, CaseIterable, Identifiable {
-    case stikDebug = "StikDebug (Önerilen)"
+    case builtInStikJIT = "Dahili StikJIT (Önerilen — Pairing File)"
+    case stikDebug = "StikDebug (Harici Uygulama)"
     case altStoreSideStore = "AltStore / SideStore (AltJIT)"
     case waitForDebugger = "Hata Ayıklayıcı Bekle (Wait for Debugger)"
 
@@ -9,14 +10,68 @@ enum JITMethod: String, Codable, CaseIterable, Identifiable {
 
     var subtitle: String {
         switch self {
+        case .builtInStikJIT:
+            return "pairingFile.plist ve LocalDevVPN ile doğrudan SteamPocket içindeki yardımcı uzantı üzerinden tek dokunuşla JIT açar."
         case .stikDebug:
-            return "iOS 17.4–26+ cihazlarda bilgisayarsız (LocalDevVPN + Pairing) tek dokunuşla JIT açar."
+            return "StikDebug uygulamasına URL şeması göndererek JIT açar (LiveContainer veya yardımcı uzantısız kurulumlar için ideal)."
         case .altStoreSideStore:
             return "AltStore Classic veya SideStore üzerinden uygulamaya uzun basıp 'Enable JIT' ile bağlanır."
         case .waitForDebugger:
-            return "Harici bir JIT aracı (Xcode, pymobiledevice3, SideJITServer) bağlanana kadar CS_DEBUGGED bayrağını dinler."
+            return "Harici bir hata ayıklayıcı (Xcode, pymobiledevice3, SideJITServer) bağlanana kadar CS_DEBUGGED bayrağını dinler."
         }
     }
+}
+
+enum TXMStatus: String, Equatable {
+    case present = "Mevcut (TXM/SPTM)"
+    case absent = "Yok (Standart JIT)"
+    case unknown = "Bilinmiyor"
+
+    init(boolValue: Bool?) {
+        switch boolValue {
+        case .some(true): self = .present
+        case .some(false): self = .absent
+        case .none: self = .unknown
+        }
+    }
+}
+
+enum BuiltInReadinessState: Equatable {
+    case idle
+    case checking
+    case ready(String)
+    case unreachable(String)
+    case notReady(String)
+
+    var badgeText: String {
+        switch self {
+        case .idle: return "Kontrol Edilmedi"
+        case .checking: return "Hazırlanıyor..."
+        case .ready: return "Hazır"
+        case .unreachable: return "Erişilemiyor"
+        case .notReady: return "Hazır Değil"
+        }
+    }
+
+    var detailMessage: String? {
+        switch self {
+        case .idle, .checking: return nil
+        case .ready(let m), .unreachable(let m), .notReady(let m): return m
+        }
+    }
+}
+
+struct JITPoolSnapshot: Equatable {
+    let isReady: Bool
+    let isTXMDualMapped: Bool
+    let rxAddress: UInt64
+    let rwAddress: UInt64
+    let sizeBytes: UInt64
+    let lastSmokeTestResult: Int32
+
+    var rxHex: String { String(format: "0x%llX", rxAddress) }
+    var rwHex: String { String(format: "0x%llX", rwAddress) }
+    var sizeMB: Int { Int(sizeBytes / (1024 * 1024)) }
 }
 
 struct JITStatusSnapshot: Equatable {
@@ -32,6 +87,7 @@ struct JITStatusSnapshot: Equatable {
     let gpuName: String
     let processorCount: Int
     let osVersion: String
+    let pool: JITPoolSnapshot
     let checkedAt: Date
 
     var csFlagsHex: String {

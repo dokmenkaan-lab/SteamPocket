@@ -29,6 +29,12 @@ final class AppState: ObservableObject {
     private let apiKeyKeychainKey = "steam_web_api_key"
 
     init() {
+        // Configure generous cover art cache for smooth Steam library scrolling
+        URLCache.shared = URLCache(
+            memoryCapacity: 32 * 1024 * 1024,
+            diskCapacity: 128 * 1024 * 1024,
+            diskPath: "SteamPocketArtworkCache"
+        )
         self.steamAPIKey = KeychainService.shared.load(forKey: apiKeyKeychainKey) ?? ""
         loadPersistedState()
     }
@@ -88,7 +94,6 @@ final class AppState: ObservableObject {
                 apiKey: steamAPIKey.isEmpty ? nil : steamAPIKey
             )
 
-            // Preserve user's local .exe bindings, assigned containers, launch args, and custom games
             let existingByID = Dictionary(uniqueKeysWithValues: games.map { ($0.appID, $0) })
             let customGames = games.filter { $0.isCustomLocalGame }
 
@@ -110,6 +115,30 @@ final class AppState: ObservableObject {
         } catch {
             libraryError = error.localizedDescription
         }
+    }
+
+    func addSteamGameByAppID(_ appID: Int) async -> Bool {
+        guard appID > 0 else { return false }
+        let details = await libraryService.fetchStoreDetails(appID: appID)
+        let title = details?.name ?? "Steam App #\(appID)"
+        let tier = details?.inferredCompatibility() ?? SteamLibraryService.heuristicCompatibility(appID: appID, title: title)
+
+        let game = SteamGame(
+            appID: appID,
+            name: title,
+            playtimeForeverMinutes: 0,
+            playtimeRecentMinutes: nil,
+            headerImageURL: details?.headerImage,
+            capsuleImageURL: nil,
+            iconHash: nil,
+            isCustomLocalGame: true,
+            localExecutablePath: nil,
+            assignedContainerID: containerManager.containers.first?.id,
+            launchArguments: "",
+            compatibility: tier
+        )
+        updateGame(game)
+        return true
     }
 
     func updateGame(_ updated: SteamGame) {
@@ -173,8 +202,6 @@ final class AppState: ObservableObject {
             peInfo: peInfo
         )
     }
-
-    // MARK: - Persistence
 
     private func loadPersistedState() {
         if let data = UserDefaults.standard.data(forKey: accountKey),

@@ -8,9 +8,13 @@ struct LibraryView: View {
 
     @State private var searchText = ""
     @State private var filter: LibraryFilter = .all
+    @State private var sortMode: LibrarySort = .playtime
     @State private var showSteamLogin = false
     @State private var selectedGame: SteamGame?
     @State private var showExeImporter = false
+    @State private var showPairingImporter = false
+    @State private var showAddAppIDAlert = false
+    @State private var appIDInput = ""
     @State private var importError: String?
 
     enum LibraryFilter: String, CaseIterable {
@@ -19,8 +23,14 @@ struct LibraryView: View {
         case localInstalled = "Yerel .exe"
     }
 
+    enum LibrarySort: String, CaseIterable {
+        case playtime = "Oynama Süresi"
+        case alphabetical = "A → Z"
+        case compatibility = "Uyumluluk"
+    }
+
     private var filteredGames: [SteamGame] {
-        appState.games.filter { game in
+        let base = appState.games.filter { game in
             let matchesQuery = searchText.isEmpty || game.name.localizedCaseInsensitiveContains(searchText)
             let matchesFilter: Bool
             switch filter {
@@ -33,6 +43,27 @@ struct LibraryView: View {
             }
             return matchesQuery && matchesFilter
         }
+
+        switch sortMode {
+        case .playtime:
+            return base.sorted { $0.playtimeForeverMinutes > $1.playtimeForeverMinutes }
+        case .alphabetical:
+            return base.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        case .compatibility:
+            let rank: (CompatibilityTier) -> Int = {
+                switch $0 {
+                case .lightweight: return 0
+                case .jitRequired: return 1
+                case .unknown: return 2
+                case .restricted: return 3
+                }
+            }
+            return base.sorted { rank($0.compatibility) < rank($1.compatibility) }
+        }
+    }
+
+    private var isSetupComplete: Bool {
+        jitManager.pairingValidation.isUsable && jitManager.isJITReadyForWorkload && appState.account != nil
     }
 
     private let gridColumns = [
@@ -48,8 +79,8 @@ struct LibraryView: View {
                     VStack(spacing: 16) {
                         statusHeaderCard
 
-                        if appState.account == nil {
-                            connectSteamHeroCard
+                        if !isSetupComplete {
+                            guidedReadinessCard
                         }
 
                         if let err = appState.libraryError {
@@ -78,7 +109,7 @@ struct LibraryView: View {
                                 .padding(.horizontal)
                         }
 
-                        // Filter bar
+                        // Filter & action bar
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
                                 ForEach(LibraryFilter.allCases, id: \.self) { item in
@@ -96,9 +127,21 @@ struct LibraryView: View {
                                 }
 
                                 Button {
+                                    showAddAppIDAlert = true
+                                } label: {
+                                    Label("AppID Ekle", systemImage: "number.circle.fill")
+                                        .font(.caption.weight(.semibold))
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 8)
+                                        .background(SPTheme.surfaceElevated)
+                                        .foregroundColor(SPTheme.accent)
+                                        .clipShape(Capsule())
+                                }
+
+                                Button {
                                     showExeImporter = true
                                 } label: {
-                                    Label("Yerel .exe Ekle", systemImage: "plus.circle.fill")
+                                    Label("Yerel .exe", systemImage: "plus.circle.fill")
                                         .font(.caption.weight(.semibold))
                                         .padding(.horizontal, 14)
                                         .padding(.vertical, 8)
@@ -143,6 +186,18 @@ struct LibraryView: View {
             .navigationTitle("SteamPocket")
             .searchable(text: $searchText, prompt: "Oyun ara...")
             .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Menu {
+                        Picker("Sıralama", selection: $sortMode) {
+                            ForEach(LibrarySort.allCases, id: \.self) { mode in
+                                Text(mode.rawValue).tag(mode)
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "arrow.up.arrow.down.circle")
+                            .foregroundColor(SPTheme.accent)
+                    }
+                }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
                         showSteamLogin = true
@@ -157,6 +212,19 @@ struct LibraryView: View {
             }
             .sheet(item: $selectedGame) { game in
                 GameDetailSheet(game: game)
+            }
+            .alert("Steam AppID ile Oyun Ekle", isPresented: $showAddAppIDAlert) {
+                TextField("örn: 413150 (Stardew Valley)", text: $appIDInput)
+                    .keyboardType(.numberPad)
+                Button("Ekle") {
+                    if let parsed = Int(appIDInput.trimmingCharacters(in: .whitespacesAndNewlines)), parsed > 0 {
+                        Task { _ = await appState.addSteamGameByAppID(parsed) }
+                    }
+                    appIDInput = ""
+                }
+                Button("İptal", role: .cancel) { appIDInput = "" }
+            } message: {
+                Text("Steam mağaza sayfasındaki sayısal AppID değerini girin; oyun kapağı ve uyumluluk bilgisi otomatik çekilir.")
             }
             .fileImporter(
                 isPresented: $showExeImporter,
@@ -176,6 +244,21 @@ struct LibraryView: View {
                     }
                 case .failure(let err):
                     importError = err.localizedDescription
+                }
+            }
+            .fileImporter(
+                isPresented: $showPairingImporter,
+                allowedContentTypes: [.propertyList, .xml, .data, .item],
+                allowsMultipleSelection: false
+            ) { result in
+                if case .success(let urls) = result, let first = urls.first {
+                    do {
+                        try containerManager.importPairingFile(from: first)
+                        jitManager.invalidateReadinessAfterPairingChange()
+                        importError = nil
+                    } catch {
+                        importError = "Pairing dosyası aktarılamadı: \(error.localizedDescription)"
+                    }
                 }
             }
         }
@@ -231,9 +314,9 @@ struct LibraryView: View {
                 appState.selectedTab = 1
             } label: {
                 StatusBadge(
-                    text: jitManager.snapshot.isJITEnabled ? "JIT Aktif" : "JIT Kapalı",
-                    color: jitManager.snapshot.isJITEnabled ? SPTheme.success : SPTheme.warning,
-                    icon: jitManager.snapshot.isJITEnabled ? "bolt.fill" : "bolt.slash"
+                    text: jitManager.isJITReadyForWorkload ? "JIT Hazır" : (jitManager.snapshot.isJITEnabled ? "JIT Açık" : "JIT Kapalı"),
+                    color: jitManager.isJITReadyForWorkload ? SPTheme.success : (jitManager.snapshot.isJITEnabled ? SPTheme.accent : SPTheme.warning),
+                    icon: jitManager.snapshot.isJITEnabled || jitManager.snapshot.pool.isReady ? "bolt.fill" : "bolt.slash"
                 )
             }
         }
@@ -242,38 +325,90 @@ struct LibraryView: View {
         .padding(.horizontal)
     }
 
-    private var connectSteamHeroCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
+    private var guidedReadinessCard: some View {
+        VStack(alignment: .leading, spacing: 11) {
             HStack {
-                Image(systemName: "cloud.fill")
+                Image(systemName: "checklist")
                     .foregroundColor(SPTheme.accent)
-                Text("Steam Hesabına Bağlan")
+                Text("Hızlı Kurulum Durumu (v2.0)")
                     .font(.headline)
                     .foregroundColor(SPTheme.textPrimary)
+                Spacer()
+                Text("StikJIT Dahili")
+                    .font(.caption2.weight(.bold))
+                    .foregroundColor(SPTheme.success)
             }
 
-            Text("Resmi Steam OpenID ile giriş yapın veya Steam profil bağlantınızı girin. Oyun kütüphaneniz, oynama süreleriniz ve yerel iOS JIT/Wine uyumluluk tahminleri anında yüklensin.")
-                .font(.caption)
-                .foregroundColor(SPTheme.textSecondary)
+            readinessStepRow(
+                done: jitManager.pairingValidation.isUsable,
+                title: "1. Pairing File (pairingFile.plist)",
+                subtitle: jitManager.pairingValidation.statusSummary,
+                buttonTitle: jitManager.pairingValidation.isUsable ? "Değiştir" : "İçe Aktar"
+            ) {
+                showPairingImporter = true
+            }
 
-            Button {
-                showSteamLogin = true
-            } label: {
-                HStack {
-                    Image(systemName: "person.badge.key.fill")
-                    Text("Steam ile Giriş Yap")
-                        .fontWeight(.semibold)
+            readinessStepRow(
+                done: jitManager.isJITReadyForWorkload,
+                title: "2. Dahili StikJIT (LocalDevVPN açık)",
+                subtitle: jitManager.isJITReadyForWorkload
+                    ? "ARM64 JIT havuzu (\(jitManager.snapshot.pool.sizeMB) MB) aktif!"
+                    : "Tek dokunuşla DDI bağlar ve JIT'i etkinleştirir.",
+                buttonTitle: jitManager.isBuiltInBusy ? "Açılıyor..." : (jitManager.isJITReadyForWorkload ? "Hazır" : "JIT Aç")
+            ) {
+                jitManager.triggerSelectedJITMethod()
+            }
+
+            readinessStepRow(
+                done: appState.account != nil,
+                title: "3. Steam Hesabı Bağlantısı",
+                subtitle: appState.account.map { "\($0.personaName) bağlı." } ?? "Resmi Steam OpenID veya SteamID64 ile giriş yapın.",
+                buttonTitle: appState.account == nil ? "Bağlan" : "Yenile"
+            ) {
+                if appState.account == nil {
+                    showSteamLogin = true
+                } else {
+                    Task { await appState.syncLibrary() }
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
-                .background(SPTheme.accent)
-                .foregroundColor(.black)
-                .cornerRadius(11)
             }
         }
-        .padding(16)
+        .padding(14)
         .spCard(elevated: true)
         .padding(.horizontal)
+    }
+
+    private func readinessStepRow(
+        done: Bool,
+        title: String,
+        subtitle: String,
+        buttonTitle: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: done ? "checkmark.circle.fill" : "circle.dashed")
+                .font(.title3)
+                .foregroundColor(done ? SPTheme.success : SPTheme.warning)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(SPTheme.textPrimary)
+                Text(subtitle)
+                    .font(.caption2)
+                    .foregroundColor(SPTheme.textSecondary)
+                    .lineLimit(2)
+            }
+
+            Spacer()
+
+            Button(buttonTitle, action: action)
+                .font(.caption2.weight(.bold))
+                .padding(.horizontal, 11)
+                .padding(.vertical, 7)
+                .background(done ? SPTheme.surface : SPTheme.accent)
+                .foregroundColor(done ? SPTheme.textSecondary : .black)
+                .cornerRadius(8)
+        }
     }
 
     private var emptyLibraryState: some View {
@@ -284,13 +419,13 @@ struct LibraryView: View {
             Text("Gösterilecek oyun yok")
                 .font(.headline)
                 .foregroundColor(SPTheme.textPrimary)
-            Text("Steam hesabınızı bağlayın veya Dosyalar üzerinden yerel bir Windows .exe dosyası ekleyin.")
+            Text("Steam hesabınızı bağlayın, üstten AppID girin veya Dosyalar üzerinden yerel bir Windows .exe dosyası ekleyin.")
                 .font(.caption)
                 .foregroundColor(SPTheme.textSecondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 32)
         }
-        .padding(.vertical, 40)
+        .padding(.vertical, 36)
     }
 }
 

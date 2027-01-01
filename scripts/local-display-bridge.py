@@ -81,6 +81,24 @@ class X11InputDriver:
             self._send_key("keyup", key)
         self.held_keys.clear()
 
+    def handle_action(self, packet: dict) -> None:
+        kind = packet.get("type")
+        if kind == "mouse_move":
+            self._move_mouse(int(packet.get("dx", 0)), int(packet.get("dy", 0)))
+        elif kind == "mouse_click":
+            btn = str(int(packet.get("mouseButton", 1)))
+            if self.dry_run:
+                print(f"[Input] click {btn}")
+            else:
+                subprocess.Popen([self.xdotool, "click", btn], env=os.environ.copy(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        elif kind == "key_tap":
+            key = str(packet.get("key", "")).strip()
+            if key:
+                if self.dry_run:
+                    print(f"[Input] key {key}")
+                else:
+                    subprocess.Popen([self.xdotool, "key", key], env=os.environ.copy(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
     def _send_key(self, action: str, key: str) -> None:
         if self.dry_run:
             print(f"[Input] {action} {key}")
@@ -166,8 +184,11 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
             if not msg:
                 continue
             try:
-                state = json.loads(msg)
-                driver.apply_state(state)
+                payload = json.loads(msg)
+                if "type" in payload:
+                    driver.handle_action(payload)
+                else:
+                    driver.apply_state(payload)
             except json.JSONDecodeError:
                 pass
     except Exception as exc:

@@ -12,6 +12,14 @@ struct GamepadInputState: Codable, Equatable {
     var buttons: Set<String> = []
 }
 
+private struct BridgeActionPacket: Codable {
+    let type: String
+    let dx: Int?
+    let dy: Int?
+    let mouseButton: Int?
+    let key: String?
+}
+
 @MainActor
 final class GamepadManager: ObservableObject {
     @Published var state = GamepadInputState()
@@ -21,11 +29,9 @@ final class GamepadManager: ObservableObject {
 
     private var webSocketTask: URLSessionWebSocketTask?
     private let impactLight = UIImpactFeedbackGenerator(style: .light)
-    private let impactMedium = UIImpactFeedbackGenerator(style: .medium)
 
     init() {
         impactLight.prepare()
-        impactMedium.prepare()
         observeHardwareControllers()
         refreshConnectedControllers()
     }
@@ -95,8 +101,6 @@ final class GamepadManager: ObservableObject {
         }
     }
 
-    // MARK: - Virtual Touch Gamepad Actions
-
     func setVirtualButton(_ name: String, pressed: Bool) {
         if pressed {
             if !state.buttons.contains(name) {
@@ -105,7 +109,7 @@ final class GamepadManager: ObservableObject {
             state.buttons.insert(name)
             if name == "L2" { state.leftTrigger = 1.0 }
             if name == "R2" { state.rightTrigger = 1.0 }
-            lastEventSummary = "Tuş basıldı: \(name)"
+            lastEventSummary = "Tuş: \(name)"
         } else {
             state.buttons.remove(name)
             if name == "L2" { state.leftTrigger = 0.0 }
@@ -127,7 +131,22 @@ final class GamepadManager: ObservableObject {
         sendStateOverBridge()
     }
 
-    // MARK: - Local WebSocket Gamepad Bridge (for UTM / Linux Wine Host)
+    func sendMouseDelta(dx: Int, dy: Int) {
+        lastEventSummary = "Fare (\(dx), \(dy))"
+        sendActionPacket(BridgeActionPacket(type: "mouse_move", dx: dx, dy: dy, mouseButton: nil, key: nil))
+    }
+
+    func sendMouseClick(button: Int) {
+        impactLight.impactOccurred()
+        lastEventSummary = button == 1 ? "Sol Tık" : "Sağ Tık"
+        sendActionPacket(BridgeActionPacket(type: "mouse_click", dx: nil, dy: nil, mouseButton: button, key: nil))
+    }
+
+    func sendKeyTap(_ keyName: String) {
+        impactLight.impactOccurred()
+        lastEventSummary = "Klavye: \(keyName)"
+        sendActionPacket(BridgeActionPacket(type: "key_tap", dx: nil, dy: nil, mouseButton: nil, key: keyName))
+    }
 
     func connectBridge(urlString: String) {
         disconnectBridge()
@@ -140,7 +159,7 @@ final class GamepadManager: ObservableObject {
         self.webSocketTask = task
         task.resume()
         bridgeConnected = true
-        lastEventSummary = "Gamepad köprüsü bağlandı (\(url.host ?? "localhost"))"
+        lastEventSummary = "Köprü bağlandı (\(url.host ?? "localhost"))"
         listenBridge(task)
     }
 
@@ -166,6 +185,15 @@ final class GamepadManager: ObservableObject {
     private func sendStateOverBridge() {
         guard let task = webSocketTask, bridgeConnected else { return }
         guard let data = try? JSONEncoder().encode(state),
+              let json = String(data: data, encoding: .utf8) else {
+            return
+        }
+        task.send(.string(json)) { _ in }
+    }
+
+    private func sendActionPacket(_ packet: BridgeActionPacket) {
+        guard let task = webSocketTask, bridgeConnected else { return }
+        guard let data = try? JSONEncoder().encode(packet),
               let json = String(data: data, encoding: .utf8) else {
             return
         }

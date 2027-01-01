@@ -13,8 +13,8 @@ permissions:
 
 jobs:
   build-ipa:
-    name: Build iOS ARM64 IPA (macOS Xcode)
-    runs-on: macos-latest
+    name: Build iOS ARM64 IPA with Built-in StikJIT (Xcode 27)
+    runs-on: xcode-27
 
     steps:
       - name: Checkout repository
@@ -24,6 +24,16 @@ jobs:
         run: |
           xcodebuild -version
           xcodebuild -showsdks
+
+      - name: Download StikJIT.xcframework (v2.0.1)
+        run: |
+          mkdir -p Vendor
+          curl -fSL -o Vendor/StikJIT.xcframework.zip \
+            "https://github.com/StikDebug/StikJIT/releases/download/2.0.1/StikJIT.xcframework.zip"
+          unzip -q -o Vendor/StikJIT.xcframework.zip -d Vendor/
+          rm -f Vendor/StikJIT.xcframework.zip
+          test -d Vendor/StikJIT.xcframework/ios-arm64/StikJIT.framework
+          ls -la Vendor/StikJIT.xcframework/ios-arm64/StikJIT.framework
 
       - name: Install XcodeGen
         run: |
@@ -37,7 +47,7 @@ jobs:
           xcodegen generate
           ls -la SteamPocket.xcodeproj
 
-      - name: Build unsigned Release arm64 iOS app
+      - name: Build unsigned Release arm64 iOS app & JIT Helper extension
         run: |
           xcodebuild \
             -project SteamPocket.xcodeproj \
@@ -52,13 +62,22 @@ jobs:
             AD_HOC_CODE_SIGNING_ALLOWED=NO \
             build
 
-      - name: Verify Mach-O arm64 binary & package SteamPocket.ipa
+      - name: Verify Mach-O arm64 app, helper extension & StikJIT framework, then package IPA
         run: |
           APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/SteamPocket.app"
-          test -d "$APP_PATH"
+          EXT_PATH="$APP_PATH/PlugIns/SteamPocketJITHelper.appex"
+          FW_PATH="$EXT_PATH/Frameworks/StikJIT.framework"
+
           test -f "$APP_PATH/SteamPocket"
+          test -f "$EXT_PATH/SteamPocketJITHelper"
+          test -f "$FW_PATH/StikJIT"
+          test -f "$FW_PATH/universal.js"
+
           file "$APP_PATH/SteamPocket"
           lipo -info "$APP_PATH/SteamPocket"
+          file "$EXT_PATH/SteamPocketJITHelper"
+          lipo -info "$EXT_PATH/SteamPocketJITHelper"
+          file "$FW_PATH/StikJIT"
 
           mkdir -p build/ipa/Payload
           cp -R "$APP_PATH" build/ipa/Payload/
@@ -69,10 +88,17 @@ jobs:
         run: |
           mkdir -p build/tipa/Payload
           cp -R build/DerivedData/Build/Products/Release-iphoneos/SteamPocket.app build/tipa/Payload/
+          TIPA_APP="build/tipa/Payload/SteamPocket.app"
+          TIPA_EXT="$TIPA_APP/PlugIns/SteamPocketJITHelper.appex"
+          TIPA_FW="$TIPA_EXT/Frameworks/StikJIT.framework"
+
+          codesign --force --sign - "$TIPA_FW"
+          codesign --force --sign - "$TIPA_EXT"
           codesign --force --sign - \
             --entitlements SteamPocket/SteamPocket-TrollStore.entitlements \
-            --deep build/tipa/Payload/SteamPocket.app
-          codesign -d --entitlements :- build/tipa/Payload/SteamPocket.app || true
+            "$TIPA_APP"
+          codesign -d --entitlements :- "$TIPA_APP" || true
+
           (cd build/tipa && zip -r -y ../SteamPocket-TrollStore.tipa Payload)
           ls -lh build/SteamPocket-TrollStore.tipa
 
@@ -92,19 +118,23 @@ jobs:
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             TAG="${GITHUB_REF#refs/tags/}"
           else
-            TAG="v1.0.0"
+            TAG="v2.0.0"
           fi
 
-          NOTES="## SteamPocket ${TAG} (iOS .ipa / .tipa)
+          IPA_SIZE=$(stat -f%z build/SteamPocket.ipa)
 
-          - **SteamPocket.ipa**: SideStore, AltStore Classic, Sideloadly, ESign ve LiveContainer ile doğrudan kurulabilir imzasız ARM64 iOS paketi.
-          - **SteamPocket-TrollStore.tipa**: TrollStore kullanan cihazlar için \`get-task-allow\` ve \`increased-memory-limit\` yetkileriyle ad-hoc imzalanmış paket.
+          NOTES="## SteamPocket ${TAG} — Final Release (Dahili StikJIT + iOS .ipa / .tipa)
 
-          ### Öne Çıkan Özellikler
-          - Resmi **Steam OpenID 2.0** girişi (Steam Guard / QR destekli) + API anahtarsız Steam kütüphane senkronizasyonu
-          - Gerçek zamanlı iOS **JIT & Çekirdek Telemetrisi** (\`csops CS_DEBUGGED\`, \`get-task-allow\`, \`MAP_JIT\`, Jetsam RAM, Metal GPU)
-          - **StikDebug** (\`stikdebug://enable-jit\`, iOS 26 TXM \`universal.js\`), SideStore/AltJIT ve *Wait for Debugger* desteği
-          - **Wine / Box64 / UTM Konteyner Yöneticisi**, yerleşik **Windows PE32/PE64 .exe Analiz Aracı**, noVNC/UTM ekran köprüsü ve **Sanal + Fiziksel Oyun Kolu (MFi/Xbox/DualSense)**"
+          - **SteamPocket.ipa** (\`${IPA_SIZE}\` byte): SideStore, AltStore Classic, Sideloadly ve ESign için dahili **\`SteamPocketJITHelper.appex\` + \`StikJIT.xcframework\`** gömülü imzasız ARM64 iOS paketi.
+            > **Önemli:** SideStore / AltStore üzerinden kurarken **Keep App Extensions** seçeneğini açık bırakın!
+          - **SteamPocket-TrollStore.tipa**: TrollStore için \`get-task-allow\` ve \`increased-memory-limit\` yetkileriyle ad-hoc imzalanmış paket.
+
+          ### v2.0.0 Yenilikleri
+          - **Dahili StikJIT Motoru (\`StikJIT.xcframework\` v2.0.1 + \`SteamPocketJITHelper.appex\`)**: Harici StikDebug uygulamasına gerek kalmadan \`Documents/StikJIT/pairingFile.plist\` ve LocalDevVPN ile doğrudan uygulama içinden DDI indirme/bağlama ve tek dokunuşla JIT etkinleştirme
+          - **Otomatik TXM / SPTM Algılama & Çift Eşlemeli W^X JIT Bellek Havuzu**: 32–256 MB yapılandırılabilir RX+RW JIT havuzu ve gerçek **ARM64 dinamik kod yürütme testi (\`21 + 21 = 42\`)**
+          - **Pairing File Doğrulayıcı & Hızlı Kurulum Rehberi**: Kütüphane ekranında 3 adımlı canlı hazırlık listesi (\`pairingFile.plist\` → Dahili JIT → Steam Hesabı) ve oyun başlatırken otomatik JIT
+          - **Steam AppID ile Doğrudan Oyun Ekleme, Sıralama & Kapak Önbelleği**
+          - **Gelişmiş Oyun Oturumu**: Şeffaflık kaydırıcısı, **Fare Dokunmatik Alanı (Trackpad)**, sanal PC klavye kısayolları ve **SideStore/AltStore \`apps.json\`** kaynak desteği"
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" build/SteamPocket.ipa build/SteamPocket-TrollStore.tipa --clobber

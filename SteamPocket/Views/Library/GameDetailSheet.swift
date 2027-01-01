@@ -94,13 +94,17 @@ struct GameDetailSheet: View {
                                 .cornerRadius(13)
                             }
 
-                            if !jitManager.snapshot.isJITEnabled {
+                            if !jitManager.isJITReadyForWorkload {
                                 HStack(spacing: 8) {
-                                    Image(systemName: "bolt.slash.fill")
-                                        .foregroundColor(SPTheme.warning)
-                                    Text("JIT şu an kapalı. Yerel x86/Wine emülasyonu için JIT & Motor sekmesinden StikDebug veya AltJIT açmanız önerilir.")
-                                        .font(.caption)
-                                        .foregroundColor(SPTheme.textSecondary)
+                                    Image(systemName: jitManager.pairingValidation.isUsable ? "bolt.circle.fill" : "bolt.slash.fill")
+                                        .foregroundColor(jitManager.pairingValidation.isUsable ? SPTheme.accent : SPTheme.warning)
+                                    Text(
+                                        jitManager.pairingValidation.isUsable && jitManager.selectedMethod == .builtInStikJIT
+                                            ? "Pairing dosyası hazır: Oyun açıldığında Dahili StikJIT otomatik olarak etkinleştirilecek."
+                                            : "JIT şu an kapalı. JIT & Motor sekmesinden pairingFile.plist ekleyin veya StikDebug / AltJIT açın."
+                                    )
+                                    .font(.caption)
+                                    .foregroundColor(SPTheme.textSecondary)
                                 }
                             }
                         }

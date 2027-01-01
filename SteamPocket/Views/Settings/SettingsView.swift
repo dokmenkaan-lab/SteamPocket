@@ -41,7 +41,8 @@ struct SettingsView: View {
                     if let first = urls.first {
                         do {
                             try containerManager.importPairingFile(from: first)
-                            noticeMessage = containerManager.lastStatusMessage
+                            jitManager.invalidateReadinessAfterPairingChange()
+                            noticeMessage = jitManager.pairingValidation.statusSummary
                         } catch {
                             noticeMessage = "Pairing dosyası aktarılamadı: \(error.localizedDescription)"
                         }

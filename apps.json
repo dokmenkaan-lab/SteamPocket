@@ -1,0 +1,39 @@
+{
+  "name": "SteamPocket Repo",
+  "identifier": "com.dokmenkaan.steampocket.source",
+  "subtitle": "iOS Steam Başlatıcı & Dahili StikJIT (SideStore / AltStore Kaynağı)",
+  "description": "Resmi Steam OpenID girişi, Dahili StikJIT (pairingFile.plist + Helper Extension), ARM64 W^X JIT bellek havuzu, Wine/UTM konteyner yöneticisi ve oyun kolu desteği.",
+  "iconURL": "https://raw.githubusercontent.com/dokmenkaan-lab/SteamPocket/main/SteamPocket/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png",
+  "website": "https://github.com/dokmenkaan-lab/SteamPocket",
+  "apps": [
+    {
+      "name": "SteamPocket",
+      "bundleIdentifier": "com.dokmenkaan.steampocket",
+      "developerName": "dokmenkaan-lab",
+      "subtitle": "Steam Kütüphanesi + Dahili StikJIT + Wine/UTM Başlatıcı",
+      "localizedDescription": "Steam hesabınıza OpenID ile bağlanın, pairingFile.plist kullanarak doğrudan uygulama içindeki StikJIT Helper uzantısıyla JIT etkinleştirin, Windows PE32/PE64 .exe dosyalarını inceleyin ve sanal/fiziksel oyun koluyla UTM/Wine oturumları çalıştırın. SideStore/AltStore kurulumunda 'Keep App Extensions' seçeneğini açık bırakın.",
+      "iconURL": "https://raw.githubusercontent.com/dokmenkaan-lab/SteamPocket/main/SteamPocket/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png",
+      "tintColor": "#66C0F4",
+      "category": "games",
+      "versions": [
+        {
+          "version": "2.0.0",
+          "buildVersion": "2",
+          "date": "2027-01-01",
+          "localizedDescription": "v2.0.0: Dahili StikJIT (StikJIT.xcframework + SteamPocketJITHelper.appex), pairingFile.plist doğrulama, ARM64 W^X JIT bellek havuzu ve canlı kod yürütme testi, oyun başlangıcında otomatik JIT, AppID ile oyun ekleme ve Trackpad/Klavye modu.",
+          "downloadURL": "https://github.com/dokmenkaan-lab/SteamPocket/releases/download/v2.0.0/SteamPocket.ipa",
+          "size": 4200000,
+          "minOSVersion": "16.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [
+          "get-task-allow"
+        ],
+        "privacy": {
+          "NSLocalNetworkUsageDescription": "Remote Pairing (LocalDevVPN) ile Dahili StikJIT ve yerel UTM/Wine görüntü köprüsüne bağlanmak için gerekir."
+        }
+      }
+    }
+  ]
+}
